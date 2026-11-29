@@ -62,6 +62,17 @@ public sealed class TwitchChatConnection : IAsyncDisposable
     /// </summary>
     public event EventHandler<string>? Trace;
 
+    /// <summary>Uma linha de <see cref="Trace"/> que é só conversa do chat (não interessa ao diagnóstico e enche o registro).</summary>
+    public static bool IsChatTrace(string trace)
+    {
+        if (!trace.StartsWith("← ", StringComparison.Ordinal)) return false;
+        var words = trace[2..].Split(' ');
+        var i = 0;
+        if (i < words.Length && words[i].StartsWith('@')) i++; // etiquetas
+        if (i < words.Length && words[i].StartsWith(':')) i++; // quem mandou
+        return i < words.Length && words[i] == "PRIVMSG";
+    }
+
     private void Log(string text) => Trace?.Invoke(this, text);
 
     /// <summary>Erro inesperado numa tentativa (a conexão tenta de novo sozinha). Pode vir de outra thread.</summary>

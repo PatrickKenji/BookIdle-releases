@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using IdleDeck.App.Browser;
+using IdleDeck.Core.Lives;
 using IdleDeck.Core.Twitch;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -50,7 +51,8 @@ public sealed class LiveWatcher : IDisposable
           const v = document.querySelector('video');
           if (!v) return 'sem vídeo';
           if (v.paused) { v.muted = true; v.play().catch(() => {}); return 'pausado (tentando dar play)'; }
-          return 'tocando' + (v.videoHeight ? ' ' + v.videoHeight + 'p' : '') + ', página ' + document.visibilityState;
+          if (!v.videoHeight) return 'sem imagem';
+          return 'tocando ' + v.videoHeight + 'p, página ' + document.visibilityState;
         })()
         """;
 
@@ -63,6 +65,7 @@ public sealed class LiveWatcher : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly List<Page> _pages = [];
     private readonly HashSet<string> _opening = [];
+    private readonly LivePlayback _playback = new();
     private readonly SemaphoreSlim _wake = new(0);
     private volatile bool _enabled = true;
     private IReadOnlyList<string> _channels = [];
@@ -253,7 +256,7 @@ public sealed class LiveWatcher : IDisposable
         Log("assistindo " + channel);
     }
 
-    /// <summary>Reabre do zero a página mais velha (se passou do tempo) e confere o vídeo de cada uma.</summary>
+    /// <summary>Reabre do zero a página mais velha (se passou do tempo), confere o vídeo de cada uma e reabre as que ficaram sem imagem.</summary>
     private async Task RecycleAndCheckVideoAsync()
     {
         // uma página por vez (a mais velha), para a conta nunca ficar sem live aberta
@@ -265,6 +268,8 @@ public sealed class LiveWatcher : IDisposable
             await OpenPageAsync(recycleHost, old);
         }
 
+        _playback.Keep(Watching);
+        var noImage = new List<Page>();
         foreach (var page in _pages.ToList())
         {
             if (page.Channel is not { } channel) continue;
@@ -273,6 +278,15 @@ public sealed class LiveWatcher : IDisposable
             catch (InvalidOperationException) { continue; }
             if (video != page.LastVideo) Log($"{channel}: {video}");
             page.LastVideo = video;
+            if (_playback.Check(channel, hasImage: video.StartsWith("tocando", StringComparison.Ordinal))) noImage.Add(page);
+        }
+        foreach (var page in noImage)
+        {
+            // durante as leituras acima a página pode ter sido fechada ou trocado de canal
+            if (!_pages.Contains(page) || page.Channel is not { } channel || _windowHost is not { } reopenHost) continue;
+            Log($"{channel}: continua sem imagem, página reaberta do zero");
+            ClosePage(page);
+            await OpenPageAsync(reopenHost, channel);
         }
         if (++_checks % 5 == 0 && _pages.Count > 0) await LogMemoryAsync();
     }

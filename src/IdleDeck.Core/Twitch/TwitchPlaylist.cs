@@ -21,7 +21,8 @@ public static class TwitchPlaylist
         {
             if (!lines[i].StartsWith("#EXT-X-STREAM-INF:", StringComparison.Ordinal)) continue;
             var group = Attribute(lines[i], "VIDEO");
-            if (group == "audio_only") continue;
+            // "só áudio": na lista antiga vem no VIDEO; na nova (/api/v2/) não há VIDEO, mas só vídeo tem RESOLUTION
+            if (group == "audio_only" || Attribute(lines[i], "RESOLUTION") is null) continue;
             if (!long.TryParse(Attribute(lines[i], "BANDWIDTH"), out var bw)) continue;
             variants.Add((i, bw, group));
         }

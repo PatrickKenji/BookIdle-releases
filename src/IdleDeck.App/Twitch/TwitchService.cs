@@ -67,7 +67,10 @@ public sealed class TwitchService : IDisposable
             var chat = new TwitchChatConnection(d.Login, ct => ProvideTokenAsync(d.Account, d.Login, ct));
             chat.StateChanged += (_, _) => Changed?.Invoke();
             chat.Error += (_, e) => App.Log(e);
-            chat.Trace += (_, line) => TwitchLog.Write(d.Account, line);
+            chat.Trace += (_, line) =>
+            {
+                if (!TwitchChatConnection.IsChatTrace(line)) TwitchLog.Write(d.Account, line);
+            };
             var watcher = new LiveWatcher(d.Account, new TwitchLiveSite(), text => TwitchLog.Write(d.Account, "[lives] " + text),
                 _ui, _hostOf, ct => ProvideTokenAsync(d.Account, d.Login, ct));
             watcher.Changed += () => Changed?.Invoke();

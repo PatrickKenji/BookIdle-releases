@@ -25,7 +25,7 @@ public static class KickLog
             {
                 Directory.CreateDirectory(AppPaths.Root);
                 if (File.Exists(FilePath) && new FileInfo(FilePath).Length > MaxBytes) File.Delete(FilePath);
-                File.AppendAllText(FilePath, $"[{DateTime.Now:HH:mm:ss}] {account}: {text}{Environment.NewLine}");
+                File.AppendAllText(FilePath, $"[{DateTime.Now:dd/MM HH:mm:ss}] {account}: {text}{Environment.NewLine}");
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
