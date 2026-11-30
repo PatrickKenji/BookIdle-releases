@@ -45,6 +45,13 @@ public sealed class LiveWatcher : IDisposable
     private static readonly TimeSpan FirstCheck = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PageLifetime = TimeSpan.FromHours(2);
 
+    /// <summary>
+    /// Limite das respostas do navegador. Sem ele, uma resposta que nunca vem (visto em 2026-11-29, com o Windows sem
+    /// memória) prendia a checagem para sempre: a conta ficava parada numa live encerrada até reabrir o app.
+    /// </summary>
+    private static readonly TimeSpan BrowserTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(60);
+
     /// <summary>Estado do vídeo; se estiver pausado, tenta dar play (mudo).</summary>
     private const string VideoCheckScript = """
         (() => {
@@ -140,10 +147,10 @@ public sealed class LiveWatcher : IDisposable
             {
                 try { await CheckAsync(ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-                catch (Exception e) when (e is HttpRequestException or FormatException or TaskCanceledException or IOException
-                                              or InvalidOperationException or System.Runtime.InteropServices.COMException)
+                catch (Exception e)
                 {
-                    Log("checagem falhou: " + e.Message);
+                    // qualquer erro: a checagem seguinte tenta de novo (um erro que escapasse daqui pararia a conta em silêncio)
+                    Log($"checagem falhou: {e.GetType().Name}: {e.Message}");
                 }
                 await _wake.WaitAsync(Interval, ct);
             }
@@ -222,7 +229,7 @@ public sealed class LiveWatcher : IDisposable
         {
             var options = host.Environment.CreateCoreWebView2ControllerOptions();
             options.ProfileName = _account;
-            await web.EnsureCoreWebView2Async(host.Environment, options);
+            await web.EnsureCoreWebView2Async(host.Environment, options).WaitAsync(OpenTimeout);
             if (_window is null || _windowHost != host || !Watching.Contains(channel))
             {
                 _panel?.Children.Remove(web);
@@ -234,12 +241,13 @@ public sealed class LiveWatcher : IDisposable
             core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
             core.Settings.AreDefaultScriptDialogsEnabled = false;
             core.NewWindowRequested += (_, e) => e.Handled = true; // nada de janelas novas (anúncios, links)
-            await _site.SetupPageAsync(host, core, Log);
+            await _site.SetupPageAsync(host, core, Log).WaitAsync(BrowserTimeout);
             var page = new Page(web, core);
             _pages.Add(page);
             Navigate(page, channel);
         }
-        catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException)
+        catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException
+                                      or TimeoutException)
         {
             Log($"não abriu a página de {channel}: {e.Message}");
             _panel?.Children.Remove(web);
@@ -269,22 +277,26 @@ public sealed class LiveWatcher : IDisposable
         }
 
         _playback.Keep(Watching);
-        var noImage = new List<Page>();
+        var reopen = new List<(Page Page, string Reason)>();
         foreach (var page in _pages.ToList())
         {
             if (page.Channel is not { } channel) continue;
             string video;
-            try { video = (await page.Core.ExecuteScriptAsync(VideoCheckScript)).Trim('"'); }
-            catch (InvalidOperationException) { continue; }
+            try { video = (await page.Core.ExecuteScriptAsync(VideoCheckScript).WaitAsync(BrowserTimeout)).Trim('"'); }
+            catch (Exception e) when (e is TimeoutException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                reopen.Add((page, "a página não responde"));
+                continue;
+            }
             if (video != page.LastVideo) Log($"{channel}: {video}");
             page.LastVideo = video;
-            if (_playback.Check(channel, hasImage: video.StartsWith("tocando", StringComparison.Ordinal))) noImage.Add(page);
+            if (_playback.Check(channel, hasImage: video.StartsWith("tocando", StringComparison.Ordinal))) reopen.Add((page, "continua sem imagem"));
         }
-        foreach (var page in noImage)
+        foreach (var (page, reason) in reopen)
         {
             // durante as leituras acima a página pode ter sido fechada ou trocado de canal
             if (!_pages.Contains(page) || page.Channel is not { } channel || _windowHost is not { } reopenHost) continue;
-            Log($"{channel}: continua sem imagem, página reaberta do zero");
+            Log($"{channel}: {reason}, página reaberta do zero");
             ClosePage(page);
             await OpenPageAsync(reopenHost, channel);
         }
@@ -296,7 +308,7 @@ public sealed class LiveWatcher : IDisposable
     {
         try
         {
-            var infos = await _pages[0].Core.Environment.GetProcessExtendedInfosAsync();
+            var infos = await _pages[0].Core.Environment.GetProcessExtendedInfosAsync().WaitAsync(BrowserTimeout);
             var parts = new List<string>();
             foreach (var page in _pages)
             {
@@ -309,7 +321,8 @@ public sealed class LiveWatcher : IDisposable
             }
             Log("memória: " + string.Join(" | ", parts));
         }
-        catch (Exception e) when (e is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or TimeoutException
+                                      or System.Runtime.InteropServices.ExternalException)
         {
             Log("memória: " + e.Message);
         }

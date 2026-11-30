@@ -61,6 +61,8 @@ public sealed class KickService : IDisposable
     public sealed record Desired(string Account, IReadOnlyList<string> Channels, bool WatchLives);
 
     private static readonly TimeSpan BrowserWait = TimeSpan.FromMinutes(2);
+    /// <summary>Limite da leitura dos cookies: sem ele, um navegador que não responde prenderia a conta para sempre.</summary>
+    private static readonly TimeSpan CookieTimeout = TimeSpan.FromSeconds(15);
 
     private readonly Dispatcher _ui;
     private readonly Func<string, CoreWebView2?> _coreOf;
@@ -131,11 +133,11 @@ public sealed class KickService : IDisposable
         }
         try
         {
-            var token = await await _ui.InvokeAsync(() => KickSession.ReadTokenAsync(core));
+            var token = await (await _ui.InvokeAsync(() => KickSession.ReadTokenAsync(core))).WaitAsync(CookieTimeout, ct);
             if (token is null) KickLog.Write(account, "a conta não está logada na Kick no navegador dela (Conectar Kick de novo)");
             return token;
         }
-        catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (e is InvalidOperationException or TimeoutException or System.Runtime.InteropServices.COMException)
         {
             throw new IOException("O navegador da conta não está disponível agora.", e);
         }

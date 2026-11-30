@@ -21,6 +21,8 @@ public sealed class TwitchService : IDisposable
     public sealed record State(TwitchStatus Status, int Joined, int Wanted, IReadOnlyList<string> Watching);
 
     private static readonly TimeSpan BrowserWait = TimeSpan.FromMinutes(2);
+    /// <summary>Limite da leitura dos cookies: sem ele, um navegador que não responde prenderia a conta para sempre.</summary>
+    private static readonly TimeSpan CookieTimeout = TimeSpan.FromSeconds(15);
 
     private readonly Dispatcher _ui;
     private readonly Func<string, CoreWebView2?> _coreOf;
@@ -115,10 +117,10 @@ public sealed class TwitchService : IDisposable
 
         try
         {
-            var session = await await _ui.InvokeAsync(() => TwitchSession.ReadAsync(core));
+            var session = await (await _ui.InvokeAsync(() => TwitchSession.ReadAsync(core))).WaitAsync(CookieTimeout, ct);
             if (session is null)
             {
-                var names = await await _ui.InvokeAsync(() => TwitchSession.CookieNamesAsync(core));
+                var names = await (await _ui.InvokeAsync(() => TwitchSession.CookieNamesAsync(core))).WaitAsync(CookieTimeout, ct);
                 TwitchLog.Write(account, $"nenhum login da Twitch nos cookies do navegador desta conta. Cookies de twitch.tv encontrados: {(names.Count == 0 ? "(nenhum)" : string.Join(", ", names))}");
             }
             else if (session.Login != login)
@@ -127,7 +129,7 @@ public sealed class TwitchService : IDisposable
             }
             return session is not null && session.Login == login ? session.Token : null;
         }
-        catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (e is InvalidOperationException or TimeoutException or System.Runtime.InteropServices.COMException)
         {
             throw new IOException("O navegador da conta não está disponível agora.", e);
         }
