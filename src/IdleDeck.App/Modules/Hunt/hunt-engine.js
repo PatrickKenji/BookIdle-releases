@@ -26,7 +26,8 @@
     ivSelvagemMedio: 16.5, // IV sorteado de 1 a 32
     abatesSimulados: 64,
     maxAtaquesPorAbate: 1000,
-    aoeAlvosPadrao: 2, // o jogo não diz quantos selvagens ficam no 11×11; ajustável por conta
+    aoeAlvosPadrao: 2, // o jogo não diz quantos selvagens ficam no 11×11: sem medida da conta, este palpite
+    danoDesmoralizado: 0.9, // pokémon que passou pelo Leilão dos Banidos (shared/desmoralizado.mjs, v1.498)
     limiarPadrao: 0.3,
     // Raros da Outland por abate na Outland 1, sem bônus (jogo v1.426, 16/11/2026); o welcome manda os valores no ar.
     chanceBossPadrao: 0.0001, // Bronze Boss Token, 1 em 10.000 (welcome.chanceBossToken)
@@ -312,7 +313,7 @@
       };
       return {
         esp, peso: pontos / totalPontos, tipos,
-        ataque: opcoesContra(heroi, { tipos, def: st.def, spDef: st.spDef }, ef, ctx.multGinasio, sazonal),
+        ataque: opcoesContra(heroi, { tipos, def: st.def, spDef: st.spDef }, ef, ctx.multDanoHeroi, sazonal),
         defesa: opcoesContra(selvagem, { tipos: heroi.tipos, def: heroi.def, spDef: heroi.spDef }, ef, multDano, sazonal),
         lutaS: 0, abates: 0, danoPorGolpe: new Map(),
       };
@@ -326,7 +327,11 @@
 
     // A luta do herói, abate a abate; as recargas correm de um abate para o outro.
     const desloc = (jogo.MS_DESLOC_MS ?? 600) / 1000 / (ctx.bike?.fator > 1 ? ctx.bike.fator : 1);
-    const entreAbatesS = desloc + (jogo.CD_MOVIMENTO_MEDIO_MS ?? 2000) / 1000;
+    // Medido na conta (do abate ao golpe seguinte, já com a bicicleta e as bolas): tira o intervalo do golpe, que a luta já conta.
+    const medidoMs = ctx.entreAbatesMedidoMs?.(hunt.slug);
+    const entreAbatesS = medidoMs != null
+      ? Math.max(0, medidoMs / 1000 - heroi.intervaloS)
+      : desloc + (jogo.CD_MOVIMENTO_MEDIO_MS ?? 2000) / 1000;
     const pronto = heroi.golpes.map(() => 0);
     const est = { t: 0, proxInv: 0 };
     for (const item of filaDeAbates(especiesHunt)) {
@@ -377,7 +382,8 @@
     const lutaMediaS = alvos.reduce((s, a) => s + a.peso * (a.abates ? a.lutaS / a.abates : 0), 0);
     const cicloS = lutaMediaS + heroi.intervaloS + entreAbatesS;
     const porOnda = Math.min(jogo.MAX_MOBS ?? 16, totalPontos);
-    const alvosPorGolpe = Math.max(1, Math.min(ctx.aoeAlvos, porOnda));
+    const aoeHunt = ctx.aoeAlvosDe(hunt.slug);
+    const alvosPorGolpe = Math.max(1, Math.min(aoeHunt.alvos, porOnda));
     const segPorOnda = porOnda * (cicloS / alvosPorGolpe) + (jogo.MS_ONDA ?? 2600) / 1000;
     const killsH = (porOnda / segPorOnda) * 3600;
 
@@ -433,7 +439,9 @@
   /**
    * Todas as hunts para o pokémon `pk` (um item de `eu.pokemons`).
    * `ctx`: { jogo, especies: Map, hunts, consts: { tabelaTipos, ampliacaoHunt, multHpSelvagem,
-   * multDanoSelvagem, tiposBoost, bicicletas }, eu, itens: Map, precoBola: Map, agora, aoeAlvos? }.
+   * multDanoSelvagem, tiposBoost, bicicletas }, eu, itens: Map, precoBola: Map, agora, aoeAlvos?, medidas? }.
+   * `aoeAlvos`: alvos por golpe escolhidos à mão (vence a medida). `medidas` (da batalha da própria conta, só as com
+   * amostra suficiente): { aoePorHunt: { slug: alvos }, aoeGeral, entreAbatesPorHunt: { slug: ms }, entreAbatesGeral }.
    */
   function analisar(pk, ctx) {
     const esp = ctx.especies.get(pk.speciesId);
@@ -453,7 +461,25 @@
     const bonus = bonusDeXp(ctx.eu, ctx.jogo, ctx.consts.tiposBoost, agora);
     const bike = bikeDaConta(ctx.eu, ctx.consts, ctx.jogo);
     const aoe = temAoe(pk);
-    const aoeAlvos = Math.max(1, Number(ctx.aoeAlvos ?? (aoe ? REGRAS.aoeAlvosPadrao : 1)) || 1);
+    const med = ctx.medidas ?? {};
+    const manual = Number(ctx.aoeAlvos) >= 1 ? Number(ctx.aoeAlvos) : null;
+    // Alvos por golpe numa hunt: à mão > medido nela > média medida nas outras > palpite.
+    const aoeAlvosDe = (slug) => {
+      if (!aoe) return { alvos: 1, fonte: 'sem' };
+      if (manual) return { alvos: manual, fonte: 'manual' };
+      const naHunt = Number(med.aoePorHunt?.[slug]);
+      if (naHunt >= 1) return { alvos: naHunt, fonte: 'medido' };
+      if (Number(med.aoeGeral) >= 1) return { alvos: Number(med.aoeGeral), fonte: 'media' };
+      return { alvos: REGRAS.aoeAlvosPadrao, fonte: 'padrao' };
+    };
+    const entreAbatesMedidoMs = (slug) => {
+      const v = Number(med.entreAbatesPorHunt?.[slug] ?? med.entreAbatesGeral);
+      return v > 0 ? v : null;
+    };
+    const aoeAtual = aoeAlvosDe(ctx.eu?.huntSlug);
+    const aoeAlvos = aoeAtual.alvos;
+    const desmoralizado = pk?.desmoralizado === true;
+    const multDesmoralizado = desmoralizado ? (Number(ctx.jogo.DANO_DESMORALIZADO) || REGRAS.danoDesmoralizado) : 1;
     const diaSazonal = ctx.diaSazonal || null;
     // Pódio de ginásio (jogo v1.377): +25% / +10% / +5% de dano na hunt para o pokémon de um tipo que o dono lidera, sem empilhar.
     const podio = ctx.eu?.ginasiosPodio ?? ctx.eu?.ginasios;
@@ -467,7 +493,8 @@
     const chanceBoss = raros[0].chance;
     const chanceFragmentos = raros[1].chance + raros[2].chance + raros[3].chance;
     const interno = {
-      ...ctx, ef, bike, bonus, aoeAlvos, diaSazonal, multGinasio,
+      ...ctx, ef, bike, bonus, aoeAlvosDe, entreAbatesMedidoMs, diaSazonal, multGinasio,
+      multDanoHeroi: multGinasio * multDesmoralizado,
       bonusLoot: Number(ctx.jogo.bonusLootPct?.(ctx.eu ?? {}, agora, ctx.consts.tiposBoost ?? [])) || 0,
       consumo: consumiveis(ctx.eu, ctx),
     };
@@ -483,6 +510,7 @@
         liberada: nivelTreinador >= (h.nivel ?? 1),
         atual: ctx.eu?.huntSlug === h.slug,
         ...(r.inviavel ? vazio : r),
+        aoeAlvos: aoeAlvosDe(h.slug).alvos,
       });
       const l = linhas[linhas.length - 1];
       // Na Outland cada abate rola os raros: token do boss, os três fragmentos e o osso (todos × degrau × Loot Boost).
@@ -494,7 +522,8 @@
     // velocidade de limpar (e o risco). Token, fragmento, XP e ouro por hora andam juntos com os abates/h.
     const soOutland = linhas.filter((l) => l.outland);
     return {
-      heroi, bonus, bike, aoe, aoeAlvos, limiar: interno.consumo.limiar,
+      heroi, bonus, bike, aoe, aoeAlvos, aoeFonte: aoeAtual.fonte, limiar: interno.consumo.limiar,
+      desmoralizado, entreAbatesMedidoMs: entreAbatesMedidoMs(ctx.eu?.huntSlug),
       multGinasio, buffGinasioPct: Math.round((multGinasio - 1) * 100),
       outland: {
         tier: degrau.tier, rotulo: degrau.rotulo, mult: degrau.mult, nivel: degrau.nivel, multLoot, chanceBoss, chanceFragmentos, raros,

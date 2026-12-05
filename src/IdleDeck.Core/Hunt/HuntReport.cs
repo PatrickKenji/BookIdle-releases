@@ -27,7 +27,15 @@ public record HuntOutlandRaro(string Chave, string Nome, double Chance);
 /// <summary>Um degrau da escada da Outland (a partir de que nível do treinador e quanto multiplica os raros).</summary>
 public record HuntOutlandDegrau(int Tier, string Rotulo, double Mult, int Nivel);
 
-public record HuntPokemon(string? Nome, int Level, string[] Tipos, double HpMax, string? ZMove, bool Aoe, int AoeAlvos);
+/// <summary>
+/// O pokémon em campo. <c>AoeFonte</c>: de onde vêm os alvos por golpe — <c>manual</c> (fixado no painel),
+/// <c>medido</c> (na hunt atual), <c>media</c> (medido em outras hunts), <c>padrao</c> (palpite) ou <c>sem</c>.
+/// </summary>
+public record HuntPokemon(string? Nome, int Level, string[] Tipos, double HpMax, string? ZMove, bool Aoe, double AoeAlvos,
+    string? AoeFonte = null, int AoeGolpes = 0, bool Desmoralizado = false);
+
+/// <summary>Do abate ao golpe seguinte, medido na batalha da conta (null = ainda sem amostra: vale a regra do jogo).</summary>
+public record HuntCaminhada(double? MedidaMs, int Amostras);
 
 /// <summary>O que o script do /hunt manda de uma conta: um relatório ou um aviso.</summary>
 public abstract record HuntMessage
@@ -71,7 +79,8 @@ public record HuntReport(
     double BonusXpPokemon, double BonusXpTreinador, string? BikeRaridade, string? Pocao, double Limiar,
     string? HuntAtual, IReadOnlyList<HuntLine> PorXp, IReadOnlyList<HuntLine> PorOuro,
     string? DiaSazonal = null, bool HeroiDoDia = false,
-    int BuffGinasioPct = 0, HuntOutland? Outland = null, IReadOnlyList<HuntLine>? PorOutland = null) : HuntMessage
+    int BuffGinasioPct = 0, HuntOutland? Outland = null, IReadOnlyList<HuntLine>? PorOutland = null,
+    HuntCaminhada? Caminhada = null) : HuntMessage
 {
     /// <summary>O nome do tipo em português (o jogo manda em inglês: FIRE, WATER…).</summary>
     public static string TipoEmPortugues(string tipo) => tipo switch
@@ -95,7 +104,7 @@ public record HuntReport(
                 ? t.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray()
                 : [];
             pokemon = new HuntPokemon(Str(p, "nome"), (int)Num(p, "level"), tipos, Num(p, "hpMax"), Str(p, "zMove"),
-                Bool(p, "aoe"), Math.Max(1, (int)Num(p, "aoeAlvos")));
+                Bool(p, "aoe"), Math.Max(1, Num(p, "aoeAlvos")), Str(p, "aoeFonte"), (int)Num(p, "aoeGolpes"), Bool(p, "desmoralizado"));
         }
 
         var gerado = Num(d, "geradoEm");
@@ -116,7 +125,11 @@ public record HuntReport(
             Str(d, "diaSazonal"), Bool(d, "heroiDoDia"),
             (int)Num(d, "buffGinasioPct"),
             Obj(d, "outland", out var o) ? LerOutland(o) : null,
-            Lines(d, "porOutland") ?? []);
+            Lines(d, "porOutland") ?? [],
+            Obj(d, "caminhada", out var cam)
+                ? new HuntCaminhada(cam.TryGetProperty("medidaMs", out var ms) && ms.ValueKind == JsonValueKind.Number ? ms.GetDouble() : null,
+                    (int)Num(cam, "amostras"))
+                : null);
     }
 
     private static HuntOutland LerOutland(JsonElement o)

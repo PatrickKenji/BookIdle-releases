@@ -107,7 +107,7 @@ public sealed class HuntPanel : DockPanel
         var bloq = new CheckBox { Content = Loc.T("mostrar bloqueadas"), IsChecked = _bloqueadas, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         bloq.Click += (_, _) => { _bloqueadas = bloq.IsChecked == true; Atualizar(); };
         _barra.Children.Add(bloq);
-        if (r.Pokemon is { Aoe: true } pk) AdicionarAjusteAoe(sel, pk.AoeAlvos);
+        if (r.Pokemon is { Aoe: true } pk) AdicionarAjusteAoe(sel, pk);
         _barra.Children.Add(Texto(_outland ? ResumoOutland(r) : Resumo(r), muted: true, margem: new Thickness(14, 0, 0, 0)));
 
         if (_outland) _linhas.Children.Add(BlocoOutland(r));
@@ -130,6 +130,9 @@ public sealed class HuntPanel : DockPanel
     {
         var partes = new List<string> { Loc.T("bônus XP ×{0}", r.BonusXpPokemon.ToString("0.##", Br)) };
         if (r.BikeRaridade is { } bike) partes.Add(Loc.T("bike {0}", bike));
+        if (r.Caminhada is { MedidaMs: { } ms }) partes.Add(Loc.T("do abate ao próximo golpe: {0} s (medido)", (ms / 1000).ToString("0.0", Br)));
+        else if (r.Caminhada is { } cam) partes.Add(Loc.T("caminhada estimada (medindo: {0}/15)", cam.Amostras));
+        if (r.Pokemon is { Desmoralizado: true }) partes.Add(Loc.T("Desmoralizado: −10% de dano"));
         partes.Add(r.Pocao is { } p ? Loc.T("poção: {0} (limiar {1:P0})", p, r.Limiar) : Loc.T("sem poção automática"));
         if (r.BuffGinasioPct > 0) partes.Add(Loc.T("pódio de ginásio +{0}%", r.BuffGinasioPct));
         if (r.DiaSazonal is { Length: > 0 } dia) partes.Add(Loc.T("dia sazonal: {0}", HuntReport.TipoEmPortugues(dia)) + (r.HeroiDoDia ? Loc.T(" (seu pokémon ×2)") : ""));
@@ -220,12 +223,23 @@ public sealed class HuntPanel : DockPanel
         return painel;
     }
 
-    private void AdicionarAjusteAoe(int contaId, int alvos)
+    /// <summary>Alvos por golpe do TM AoE: o −/+ fixa à mão; "auto" volta ao medido na batalha da conta.</summary>
+    private void AdicionarAjusteAoe(int contaId, HuntPokemon pk)
     {
+        var alvos = (int)Math.Round(pk.AoeAlvos);
         _barra.Children.Add(Texto(Loc.T("AoE: alvos por golpe"), muted: true, margem: new Thickness(14, 0, 4, 0)));
         _barra.Children.Add(Botao("−", async () => await _modulo.DefinirAoeAsync(contaId, Math.Max(1, alvos - 1))));
-        _barra.Children.Add(Texto(alvos.ToString(), bold: true, margem: new Thickness(6, 0, 6, 0)));
+        _barra.Children.Add(Texto(pk.AoeAlvos.ToString("0.#", Br), bold: true, margem: new Thickness(6, 0, 6, 0)));
         _barra.Children.Add(Botao("+", async () => await _modulo.DefinirAoeAsync(contaId, Math.Min(16, alvos + 1))));
+        var fonte = pk.AoeFonte switch
+        {
+            "manual" => Loc.T("(fixado à mão)"),
+            "medido" => Loc.T("(medido nesta hunt)"),
+            "media" => Loc.T("(média medida em outras hunts)"),
+            _ => Loc.T("(palpite, medindo: {0}/20 golpes)", pk.AoeGolpes),
+        };
+        _barra.Children.Add(Texto(fonte, muted: true, margem: new Thickness(6, 0, 0, 0)));
+        if (pk.AoeFonte == "manual") _barra.Children.Add(Botao(Loc.T("auto"), async () => await _modulo.DefinirAoeAsync(contaId, 0)));
     }
 
     private Border Card(int contaId)
@@ -238,7 +252,7 @@ public sealed class HuntPanel : DockPanel
             var pk = r.Pokemon;
             var selos = new List<string>();
             if (pk?.ZMove is { } z) selos.Add($"Z-{z}");
-            if (pk?.Aoe == true) selos.Add($"AoE×{pk.AoeAlvos}");
+            if (pk?.Aoe == true) selos.Add($"AoE×{pk.AoeAlvos.ToString("0.#", Br)}");
             if (r.BikeRaridade is { } b) selos.Add($"🚲 {b}");
             corpo.Children.Add(Texto(Loc.T("{0} · Nv {1}  {2}", pk?.Nome ?? "—", pk?.Level, string.Join(" ", selos)), muted: true));
             var xp = r.PorXp.FirstOrDefault(l => l.Liberada && !l.Inviavel);

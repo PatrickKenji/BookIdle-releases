@@ -20,7 +20,20 @@ public interface ILiveSite
     int PageWidth { get; }
     int PageHeight { get; }
 
-    string PageUrl(string channel);
+    /// <summary>Endereço da live; <paramref name="light"/> = página mínima sem vídeo (só se <see cref="SupportsLight"/>).</summary>
+    string PageUrl(string channel, bool light);
+
+    /// <summary>Sabe assistir sem vídeo (página mínima). Começa assim e volta ao vídeo se o saldo parar (<see cref="LiveLightMode"/>).</summary>
+    bool SupportsLight => false;
+
+    /// <summary>Os saldos da última <see cref="ReadBalancesAsync"/>, em número (null = não deu para ler).</summary>
+    IReadOnlyDictionary<string, long?> Balances => new Dictionary<string, long?>();
+
+    /// <summary>O modo leve precisa de página (Kick: página mínima) ou não (Twitch: só o <see cref="LightTickAsync"/>).</summary>
+    bool LightNeedsPage => true;
+
+    /// <summary>A cada checagem no modo leve, com os canais assistidos (ex.: a Twitch manda o "minuto assistido").</summary>
+    Task LightTickAsync(string token, IReadOnlyList<string> watching, Action<string> log, CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>Ajustes da página antes de abrir a live (identificação, bloqueios, scripts). Thread da tela.</summary>
     Task SetupPageAsync(BrowserHost host, CoreWebView2 core, Action<string> log);
@@ -73,6 +86,7 @@ public sealed class LiveWatcher : IDisposable
     private readonly List<Page> _pages = [];
     private readonly HashSet<string> _opening = [];
     private readonly LivePlayback _playback = new();
+    private readonly LiveLightMode _light;
     private readonly SemaphoreSlim _wake = new(0);
     private volatile bool _enabled = true;
     private IReadOnlyList<string> _channels = [];
@@ -103,6 +117,7 @@ public sealed class LiveWatcher : IDisposable
         _ui = ui;
         _hostOf = hostOf;
         _token = token;
+        _light = new LiveLightMode(TimeSpan.FromMinutes(20), TimeSpan.FromHours(3), site.SupportsLight);
     }
 
     /// <summary>As lives sendo assistidas agora (na ordem da lista).</summary>
@@ -175,16 +190,39 @@ public sealed class LiveWatcher : IDisposable
             if (balances.Length > 0 && balances != _lastBalances) Log("saldo: " + balances);
             _lastBalances = balances;
         }
+        // O saldo é a prova do modo sem vídeo: parou de subir, volta para o vídeo (e tenta sem vídeo de novo depois).
+        var troca = _light.Observe(DateTime.UtcNow, pick.Count > 0 ? _site.Balances : new Dictionary<string, long?>());
+        if (troca is not null) Log(troca);
+        if (pick.Count > 0 && SemPagina)
+        {
+            try { await _site.LightTickAsync(token, pick, Log, ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { Log($"assistir sem vídeo falhou: {e.GetType().Name}: {e.Message}"); }
+        }
         await await _ui.InvokeAsync(async () =>
         {
+            if (troca is not null)
+            {
+                // recriadas (não só navegadas): a página nova leva a receita que o vídeo reaprendeu; o Apply abaixo reabre
+                foreach (var page in _pages.ToList()) ClosePage(page);
+            }
             Apply(pick);
             await RecycleAndCheckVideoAsync();
         });
     }
 
+    /// <summary>Modo leve de um site que assiste sem página (Twitch): nenhuma página aberta.</summary>
+    private bool SemPagina => _light.Light && !_site.LightNeedsPage;
+
     /// <summary>Deixa as páginas abertas nos canais escolhidos. Thread da tela.</summary>
     private void Apply(List<string> pick)
     {
+        if (SemPagina && pick.Count > 0)
+        {
+            if (_window is not null) CloseWindow();
+            foreach (var c in pick.Where(c => !Watching.Contains(c))) Log($"assistindo {c} (sem vídeo, sem página)");
+            SetWatching(pick);
+            return;
+        }
         var host = _hostOf();
         if (host is null || pick.Count == 0)
         {
@@ -260,8 +298,8 @@ public sealed class LiveWatcher : IDisposable
     {
         page.Channel = channel;
         page.LastVideo = null;
-        page.Core.Navigate(_site.PageUrl(channel));
-        Log("assistindo " + channel);
+        page.Core.Navigate(_site.PageUrl(channel, _light.Light));
+        Log("assistindo " + channel + (_light.Light ? " (sem vídeo)" : ""));
     }
 
     /// <summary>Reabre do zero a página mais velha (se passou do tempo), confere o vídeo de cada uma e reabre as que ficaram sem imagem.</summary>
@@ -290,6 +328,7 @@ public sealed class LiveWatcher : IDisposable
             }
             if (video != page.LastVideo) Log($"{channel}: {video}");
             page.LastVideo = video;
+            if (_light.Light) continue; // sem vídeo de propósito; quem vigia é o saldo
             if (_playback.Check(channel, hasImage: video.StartsWith("tocando", StringComparison.Ordinal))) reopen.Add((page, "continua sem imagem"));
         }
         foreach (var (page, reason) in reopen)

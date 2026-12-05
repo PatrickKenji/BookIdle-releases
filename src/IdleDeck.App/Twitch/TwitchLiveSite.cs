@@ -8,8 +8,10 @@ using Microsoft.Web.WebView2.Core;
 namespace IdleDeck.App.Twitch;
 
 /// <summary>
-/// As lives da Twitch: site de celular (~210 MB por página, contra ~350 do site normal), sem imagens, sem o chat da página
-/// (o app já fica no chat pela conexão leve), travado na menor qualidade (<see cref="TwitchPlaylist"/>) e pequeno.
+/// As lives da Twitch. Modo leve (padrão, provado em 2026-12-05): sem página nenhuma — o app manda o "minuto assistido"
+/// como os miners abertos (<see cref="TwitchMinutoSemVideo"/>), rende igual ao player com ~0 MB. Se o saldo parar, o
+/// <see cref="LiveWatcher"/> volta para a página: site de celular (~210 MB por página, contra ~350 do site normal), sem
+/// imagens, sem o chat da página (o app já fica no chat pela conexão leve), travado na menor qualidade (<see cref="TwitchPlaylist"/>).
 /// Ao vivo e saldo vêm da API do próprio site (<see cref="TwitchGql"/>), numa consulta só.
 /// </summary>
 public sealed class TwitchLiveSite : ILiveSite
@@ -39,12 +41,23 @@ public sealed class TwitchLiveSite : ILiveSite
         """;
 
     private List<TwitchChannelState> _last = [];
+    private readonly Dictionary<string, long?> _saldos = [];
+    private TwitchMinutoSemVideo? _semVideo;
 
     public string Name => "Twitch";
     public int PageWidth => 320;
     public int PageHeight => 180;
 
-    public string PageUrl(string channel) => "https://m.twitch.tv/" + channel;
+    public string PageUrl(string channel, bool light) => "https://m.twitch.tv/" + channel;
+
+    /// <summary>Sem vídeo: sem página nenhuma (<see cref="TwitchMinutoSemVideo"/>). BOOKIDLE_TWITCH_LEVE=0 desliga.</summary>
+    public bool SupportsLight => Environment.GetEnvironmentVariable("BOOKIDLE_TWITCH_LEVE") != "0";
+    public bool LightNeedsPage => false;
+
+    public IReadOnlyDictionary<string, long?> Balances => _saldos;
+
+    public Task LightTickAsync(string token, IReadOnlyList<string> watching, Action<string> log, CancellationToken ct) =>
+        (_semVideo ??= new TwitchMinutoSemVideo(log)).MinutoAsync(token, watching, ct);
 
     public async Task SetupPageAsync(BrowserHost host, CoreWebView2 core, Action<string> log)
     {
@@ -68,9 +81,14 @@ public sealed class TwitchLiveSite : ILiveSite
     }
 
     /// <summary>Da mesma consulta do <see cref="ReadLiveAsync"/> (sem pedir de novo).</summary>
-    public Task<string> ReadBalancesAsync(string token, IReadOnlyList<string> watching, CancellationToken ct) =>
-        Task.FromResult(string.Join(" | ", _last.Where(s => watching.Contains(s.Channel))
+    public Task<string> ReadBalancesAsync(string token, IReadOnlyList<string> watching, CancellationToken ct)
+    {
+        var vistos = _last.Where(s => watching.Contains(s.Channel)).ToList();
+        _saldos.Clear();
+        foreach (var s in vistos) _saldos[s.Channel] = s.Balance;
+        return Task.FromResult(string.Join(" | ", vistos
             .Select(s => $"{s.Channel}={s.Balance?.ToString() ?? "0"}{(s.Follows ? "" : " (não segue)")}{(s.PointsEnabled ? "" : " (canal sem pontos)")}")));
+    }
 
     /// <summary>Pede a lista de qualidades da live e entrega ao player só a menor (<see cref="TwitchPlaylist"/>).</summary>
     private static async Task LowestQualityAsync(BrowserHost host, CoreWebView2WebResourceRequestedEventArgs e, Action<string> log)

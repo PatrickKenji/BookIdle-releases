@@ -4,7 +4,9 @@
 // Remonta o estado com o `estado-delta` do próprio jogo, importa ao vivo as fórmulas e o catálogo
 // do jogo, roda o motor (IdleHuntEngine) e manda o resumo para o app:
 //   chrome.webview.postMessage(JSON.stringify({ module: 'hunt', data }))
-// O app pode ajustar os alvos por golpe do TM AoE com window.__idleHunt.definirAoe(n).
+// Também mede, na batalha da própria conta, quantos selvagens cada golpe AoE acerta e quanto tempo vai de um
+// abate ao golpe seguinte (a caminhada, onde a bicicleta age); o motor usa o medido no lugar do palpite.
+// O app pode fixar os alvos por golpe do TM AoE com window.__idleHunt.definirAoe(n) (0 = voltar ao medido).
 (function () {
   'use strict';
   if (window.top !== window || window.__idleHunt) return;
@@ -38,9 +40,11 @@
     const tipoMsg = /"t":"([^"]{1,40})"/.exec(cab)?.[1];
     if (tipoMsg) marco('t:' + tipoMsg, `mensagem do jogo: t=${tipoMsg}`);
     const ehWelcome = cab.includes('"t":"welcome"');
-    if (!ehWelcome && !cab.includes('"t":"estado"')) return;
+    const ehBatalha = tipoMsg === 'batalha';
+    if (!ehWelcome && !ehBatalha && !cab.includes('"t":"estado"')) return;
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
+    if (ehBatalha) { try { aoBatalhar(m.ev); } catch (err) { marco('med:erro', `falha na medição: ${err.message}`); } return; }
     if (ehWelcome) {
       welcome = m;
       diag(`welcome: hunts=${Array.isArray(m.hunts) ? m.hunts.length : typeof m.hunts}, estado=${m.estado ? Object.keys(m.estado).length + ' chaves' : 'ausente'}, `
@@ -80,9 +84,114 @@
     })
     .catch((err) => status(`Não consegui ler o estado do jogo (estado-delta): ${err.message}`));
 
+  // ---- medição na batalha da própria conta -----------------------------------------------------
+  // Por hunt: { g: golpes do herói, a: selvagens atingidos } (só com TM AoE) e os últimos intervalos do abate até o
+  // golpe seguinte. A caminhada depende do pokémon e da bicicleta: trocou um deles, ela recomeça.
+  const MED_CHAVE = 'idleHunt.medidas.v1';
+  const MIN_GOLPES_AOE = 20;
+  const MIN_PASSOS = 15;
+  const MAX_PASSOS = 60;
+  const MAX_GOLPES = 400; // passou disso, metade do peso: a medida acompanha a hunt de agora
+  const MAX_PASSO_MS = 15000; // mais que isso é pausa (troca, reconexão), não caminhada
+  let med = { chave: null, aoe: {}, passo: {} };
+  try {
+    const m = JSON.parse(localStorage.getItem(MED_CHAVE));
+    if (m && typeof m.aoe === 'object' && typeof m.passo === 'object') med = m;
+  } catch { /* sem storage ou estragado: começa vazio */ }
+  let medVersao = 0;
+  let salvarTimer = null;
+  const salvarMedidas = () => {
+    if (salvarTimer) return;
+    salvarTimer = setTimeout(() => {
+      salvarTimer = null;
+      try { localStorage.setItem(MED_CHAVE, JSON.stringify(med)); } catch { /* sem storage */ }
+    }, 5000);
+  };
+  const temAoe = (pk) => { const v = pk?.tmAoe ?? pk?.tm_aoe; return v === true || v === 'true' || v === 1; };
+  const naHuntDoMapa = () => !!eu?.huntSlug && !eu.torre && !eu.safari?.dentro && !eu.noCentro;
+  let ultimaMorteEm = 0;
+  let houveOnda = false;
+
+  function aoBatalhar(evs) {
+    if (!Array.isArray(evs)) return;
+    const pk = pokemonEmCampo();
+    if (!pk || !naHuntDoMapa()) { ultimaMorteEm = 0; return; }
+    const slug = eu.huntSlug;
+    const chave = `${pk.id}|${eu.bicicleta?.equipadaRar ?? eu.bicicleta?.equipada ?? 'a pé'}`;
+    if (med.chave !== chave) { med.chave = chave; med.passo = {}; ultimaMorteEm = 0; }
+    const agora = Date.now();
+    const golpes = new Map(); // golpe → selvagens atingidos nesta mensagem (o AoE manda um ataque por alvo)
+    let mudou = false;
+    for (const e of evs) {
+      if (!e || typeof e !== 'object') continue;
+      if (e.k === 'spawn') houveOnda = true;
+      else if (e.k === 'morte') {
+        if (e.quem === 'selvagem') { ultimaMorteEm = agora; houveOnda = false; } else ultimaMorteEm = 0;
+      } else if (e.k === 'ataque' && e.por === 'jogador') {
+        marco('med:ataque', `evento de ataque: campos=${Object.keys(e).sort().join(',')}`);
+        if (ultimaMorteEm) {
+          const ms = agora - ultimaMorteEm;
+          if (!houveOnda && ms <= MAX_PASSO_MS) {
+            const l = (med.passo[slug] ??= []);
+            l.push(ms);
+            if (l.length > MAX_PASSOS) l.splice(0, l.length - MAX_PASSOS);
+            mudou = true;
+          }
+          ultimaMorteEm = 0;
+          houveOnda = false;
+        }
+        const nome = String(e.golpe ?? '');
+        if (!golpes.has(nome)) golpes.set(nome, new Set());
+        // O jogo manda um campo `aoe` no ataque: registra o formato (só tipo e nomes de campo) até sabermos o que é.
+        const v = e.aoe;
+        const forma = Array.isArray(v)
+          ? `lista de ${v.length}${v.length ? ` (itens: ${typeof v[0] === 'object' && v[0] ? Object.keys(v[0]).sort().join(',') : typeof v[0]})` : ''}`
+          : v && typeof v === 'object' ? `objeto (${Object.keys(v).sort().join(',')})` : `${typeof v}=${typeof v === 'string' ? v.length + ' letras' : String(v)}`;
+        marco(`med:aoeforma:${forma.replace(/\d+/g, 'n')}`, `campo aoe do ataque: ${forma}`);
+        // Lista no `aoe` = os outros atingidos pelo mesmo golpe (slot ou objeto com slot).
+        const extras = Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? x.slot ?? x.alvo ?? JSON.stringify(x) : x)) : [];
+        const alvos = [...(Array.isArray(e.alvos) ? e.alvos : [e.slot]), ...extras];
+        for (const s of alvos) golpes.get(nome).add(s);
+      }
+    }
+    if (golpes.size && temAoe(pk)) {
+      const a = (med.aoe[slug] ??= { g: 0, a: 0 });
+      for (const s of golpes.values()) { a.g++; a.a += Math.max(1, s.size); }
+      if (a.g > MAX_GOLPES) { a.g /= 2; a.a /= 2; }
+      if (a.g >= MIN_GOLPES_AOE) marco(`med:aoe:${slug}`, `AoE medido numa hunt: ${Math.round(a.g)} golpes, ${(a.a / a.g).toFixed(2)} alvos por golpe`);
+      mudou = true;
+    }
+    if (mudou) { medVersao++; salvarMedidas(); }
+  }
+
+  const mediana = (l) => { const s = [...l].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+  /** Só o que tem amostra suficiente vira número para o motor. */
+  function medidasParaMotor() {
+    const aoePorHunt = {};
+    let g = 0, a = 0;
+    for (const [slug, m] of Object.entries(med.aoe)) {
+      g += m.g; a += m.a;
+      if (m.g >= MIN_GOLPES_AOE) aoePorHunt[slug] = m.a / m.g;
+    }
+    const entreAbatesPorHunt = {};
+    const todos = [];
+    for (const [slug, l] of Object.entries(med.passo)) {
+      todos.push(...l);
+      if (l.length >= MIN_PASSOS) {
+        entreAbatesPorHunt[slug] = mediana(l);
+        marco(`med:passo:${slug}`, `caminhada medida numa hunt: ${l.length} amostras, mediana ${Math.round(entreAbatesPorHunt[slug])} ms`);
+      }
+    }
+    return {
+      aoePorHunt, aoeGeral: g >= MIN_GOLPES_AOE ? a / g : null, aoeGolpes: Math.round(g),
+      entreAbatesPorHunt, entreAbatesGeral: todos.length >= MIN_PASSOS ? mediana(todos) : null, passos: todos.length,
+    };
+  }
+
   // ---- o jogo: fórmulas e catálogo, sempre da versão no ar -----------------------------------
   /** Módulos que o /hunt usa se existirem: um jogo sem eles continua calculando (sem esse detalhe). */
-  const OPCIONAIS = new Set(['diaSazonal', 'ginasios', 'outlandTiers', 'sacrificio']);
+  const OPCIONAIS = new Set(['diaSazonal', 'ginasios', 'outlandTiers', 'sacrificio', 'desmoralizado']);
   const MODULOS = {
     analyser: 'hunt-analyser.mjs',
     recompensa: 'shared/recompensa-hunt.mjs',
@@ -97,12 +206,12 @@
     alias: 'shared/alias-item.mjs',
     vendaNpc: 'shared/venda-npc-item.mjs',
     especiais: 'shared/golpes-especiais.mjs',
-    golpesOrre: 'shared/herdar-golpes-orre.mjs',
     megas: 'shared/megas.mjs',
     diaSazonal: 'shared/dia-sazonal.mjs',
     ginasios: 'shared/ginasios.mjs',
     outlandTiers: 'shared/outland-tiers.mjs',
     sacrificio: 'shared/sacrificio.mjs',
+    desmoralizado: 'shared/desmoralizado.mjs',
   };
   const json = (caminho) => fetch(`${ORIGEM}/${caminho}`, SEM_CACHE).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
@@ -121,6 +230,7 @@
   function montarCatalogo(mod, fontes) {
     const lista = [];
     for (const f of fontes.creatures) if (f?.creatures?.length) lista.push(...f.creatures);
+    lista.splice(0, lista.length, ...lista.filter((c) => !mod.outland.isEspelhoFantasmaPokeId(c.pokeId)));
     mod.outland.aplicarRemapOutlandLista(lista);
     for (const o of fontes.overrides?.overrides ?? []) {
       const c = lista.find((x) => x.pokeId === o.pokeId);
@@ -128,6 +238,7 @@
       for (const k of ['baseHp', 'baseAtk', 'baseDef', 'baseSpAtk', 'baseSpDef', 'baseSpeed']) if (typeof o[k] === 'number') c[k] = o[k];
       if (Array.isArray(o.attacks)) c.attacks = o.attacks.map((a) => ({ ...a }));
     }
+    mod.ajustes.aplicarAjustesTipos?.((id) => lista.filter((c) => c.pokeId === id));
     mod.planilhas.aplicarGolpesDasPlanilhas((id) => lista.filter((c) => c.pokeId === id));
     mod.baseOutland.herdarBaseOutland(lista);
     mod.evolucoes.aplicarCadeiasTruncadas(lista);
@@ -139,7 +250,6 @@
       mod.especiais.injetarGolpesEspeciais(c);
       especies.set(c.pokeId, c);
     }
-    mod.golpesOrre.herdarGolpesOrre(lista);
     for (const mega of mod.megas.criarEspeciesMega?.(lista) ?? []) especies.set(mega.pokeId, mega);
     return especies;
   }
@@ -188,7 +298,7 @@
       pk?.id, pk?.level, pk?.stats, pk?.tmElemental, pk?.tmAoe, eu?.level, eu?.bonusXp, eu?.bicicleta?.equipadaRar,
       a.autoPotion, a.potionIds, a.hpLimiar, a.autoRevive, a.reviveIds, a.autoBallSemParar, a.autoBallAteCapturar, a.ballIds,
       eu?.huntSlug, aoeAlvos, eu?.diaSazonal?.tipo, eu?.outlandTier, eu?.ginasiosPodio ?? eu?.ginasios,
-      eu?.loja?.boosts?.loot,
+      eu?.loja?.boosts?.loot, pk?.desmoralizado, Math.floor(medVersao / 30),
     ]);
   }
 
@@ -240,6 +350,7 @@
         const base = itens.get(Number(c.itemId));
         if (base && Number(c.preco) > 0) itens.set(Number(c.itemId), { ...base, npcPrice: Number(c.preco) });
       }
+      const medidas = medidasParaMotor();
       const r = window.IdleHuntEngine.analisar(pk, {
         jogo: {
           cooldownGolpeComSpeed: cooldown.cooldownGolpeComSpeed,
@@ -255,6 +366,7 @@
           MS_DESLOC_MS: analyser.MS_DESLOC_MS, CD_MOVIMENTO_MEDIO_MS: analyser.CD_MOVIMENTO_MEDIO_MS,
           multDanoSazonal: diaSazonal?.multDanoSazonal,
           multBuffGinasio: jogo.mod.ginasios?.multBuffGinasio,
+          DANO_DESMORALIZADO: jogo.mod.desmoralizado?.DANO_DESMORALIZADO,
         },
         especies: jogo.especies,
         hunts: welcome.hunts ?? [],
@@ -272,6 +384,7 @@
         precoBola,
         agora: Date.now(),
         aoeAlvos: aoeAlvos ?? undefined,
+        medidas,
         diaSazonal: tipoDoDia(diaSazonal),
       });
       enviar({
@@ -281,8 +394,10 @@
         treinador: { nick: eu.nick ?? null, level: eu.level ?? 0 },
         pokemon: {
           nome: pk.nome ?? null, level: pk.level ?? 0, tipos: r.heroi.tipos, hpMax: r.heroi.hpMax,
-          zMove: pk.tmElemental ?? null, aoe: r.aoe, aoeAlvos: r.aoeAlvos,
+          zMove: pk.tmElemental ?? null, aoe: r.aoe, aoeAlvos: r2(r.aoeAlvos), aoeFonte: r.aoeFonte, aoeGolpes: medidas.aoeGolpes,
+          desmoralizado: r.desmoralizado,
         },
+        caminhada: { medidaMs: r.entreAbatesMedidoMs != null ? r0(r.entreAbatesMedidoMs) : null, amostras: medidas.passos },
         bonusXp: { pokemon: r2(r.bonus.pokemon), treinador: r2(r.bonus.treinador) },
         bike: r.bike ? { raridade: r.bike.raridade, fator: r2(r.bike.fator) } : null,
         pocao: r.pocao, limiar: r2(r.limiar),
@@ -309,12 +424,16 @@
   status('Esperando o jogo conectar…');
 
   window.__idleHunt = {
-    /** Alvos por golpe do TM AoE (1 = ignorar); guardado na conta (localStorage da página). */
+    /** Fixa os alvos por golpe do TM AoE (guardado na conta); 0 volta ao medido. */
     definirAoe(n) {
-      aoeAlvos = Math.max(1, Math.min(16, Number(n) || 1));
-      try { localStorage.setItem('idleHunt.aoeAlvos', String(aoeAlvos)); } catch { /* sem storage */ }
+      const v = Number(n);
+      aoeAlvos = v >= 1 ? Math.min(16, v) : null;
+      try {
+        if (aoeAlvos) localStorage.setItem('idleHunt.aoeAlvos', String(aoeAlvos));
+        else localStorage.removeItem('idleHunt.aoeAlvos');
+      } catch { /* sem storage */ }
       agendar(true);
-      return aoeAlvos;
+      return aoeAlvos ?? 0;
     },
     recalcular: () => agendar(true),
   };
