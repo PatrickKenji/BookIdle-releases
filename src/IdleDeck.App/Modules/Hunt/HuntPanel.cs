@@ -136,7 +136,34 @@ public sealed class HuntPanel : DockPanel
         partes.Add(r.Pocao is { } p ? Loc.T("poção: {0} (limiar {1:P0})", p, r.Limiar) : Loc.T("sem poção automática"));
         if (r.BuffGinasioPct > 0) partes.Add(Loc.T("pódio de ginásio +{0}%", r.BuffGinasioPct));
         if (r.DiaSazonal is { Length: > 0 } dia) partes.Add(Loc.T("dia sazonal: {0}", HuntReport.TipoEmPortugues(dia)) + (r.HeroiDoDia ? Loc.T(" (seu pokémon ×2)") : ""));
+        foreach (var y in r.Prey ?? []) partes.Add(Loc.T("🎯 prey: {0}", TextoDoPrey(y.Nome, y.PokeId, y.Bonus, y.Est, y.Valor)));
+        if (r.Prey is { Count: 0 }) partes.Add(Loc.T("sem prey hoje"));
         return string.Join(" · ", partes);
+    }
+
+    /// <summary>"Pikachu: +30% de dano ★3".</summary>
+    private static string TextoDoPrey(string? nome, int pokeId, string bonus, int est, double valor)
+    {
+        var v = valor.ToString("0.##", Br);
+        var efeito = bonus switch
+        {
+            "dano" => Loc.T("+{0}% de dano nele", v),
+            "defesa" => Loc.T("−{0}% de dano dele", v),
+            "captura" => Loc.T("+{0}% de captura", v),
+            "spawn" => Loc.T("+{0} por onda", v),
+            _ => bonus,
+        };
+        return $"{nome ?? "#" + pokeId}: {efeito} {new string('★', Math.Clamp(est, 0, 5))}";
+    }
+
+    /// <summary>"+12% XP/h com o prey" nesta hunt (ou o que o prey faz, quando não dá para comparar).</summary>
+    private static string GanhoDoPrey(HuntLine l)
+    {
+        if (l.GanhoXpPrey is { } g)
+            return Loc.T("prey nesta hunt: {0} XP/h ({1} → {2})", (g >= 0 ? "+" : "") + g.ToString("P0", Br),
+                Compacto(l.SemPrey!.XpPokemonH), Compacto(l.XpPokemonH));
+        if (l.SemPrey is { Inviavel: true } && !l.Inviavel) return Loc.T("prey nesta hunt: sem ele o pokémon não mata aqui");
+        return Loc.T("prey nesta hunt (não muda XP nem gold)");
     }
 
     /// <summary>Na Outland toda hunt é nível 150: o que separa uma da outra é a velocidade de limpar. As chances vêm do degrau em vigor.</summary>
@@ -262,6 +289,14 @@ public sealed class HuntPanel : DockPanel
             var outland = r.PorOutland?.FirstOrDefault(l => l.Liberada && !l.Inviavel);
             if (outland is { TokensH: > 0 })
                 corpo.Children.Add(Texto(Loc.T("🪙 Outland: {0} · {1:0.##} tokens/h", outland.Nome, outland.TokensH), cor: "Orange"));
+            foreach (var p in r.Prey ?? [])
+            {
+                var onde = p.Hunts.FirstOrDefault(h => h.Liberada) ?? p.Hunts.FirstOrDefault();
+                var linha = onde is null ? null : r.PorXp.FirstOrDefault(l => l.Slug == onde.Slug);
+                var ganho = linha?.GanhoXpPrey is { } g ? $" ({(g >= 0 ? "+" : "")}{g.ToString("P0", Br)} XP/h)" : "";
+                corpo.Children.Add(Texto(Loc.T("🎯 {0}", TextoDoPrey(p.Nome, p.PokeId, p.Bonus, p.Est, p.Valor))
+                    + (onde is null ? Loc.T(" · em nenhuma hunt") : $" · {onde.Nome}{(onde.Liberada ? "" : " 🔒")}{ganho}"), cor: "Purple"));
+            }
             corpo.Children.Add(Texto(u.Aviso ?? Loc.T("atualizado {0}", Idade(u.Recebido)), muted: true));
         }
         else if (u is { Mensagem: HuntStatus s })
@@ -308,7 +343,7 @@ public sealed class HuntPanel : DockPanel
     /// <summary>Uma hunt do ranking. Linhas alternadas (zebra) para o olho não pular de linha.</summary>
     private Border LinhaDaHunt(HuntLine l, int indice, IReadOnlyList<HuntOutlandRaro> raros)
     {
-        var nome = l.Nome + (l.Atual ? Loc.T("  ◀ aqui") : "") + (l.Liberada ? "" : "  🔒");
+        var nome = l.Nome + (l.Prey is { Count: > 0 } ? "  🎯" : "") + (l.Atual ? Loc.T("  ◀ aqui") : "") + (l.Liberada ? "" : "  🔒");
         var risco = l.Inviavel ? Loc.T("não mata") : l.Risco switch
         {
             HuntRisk.UmHit => Loc.T("⚠ 1 golpe mata"),
@@ -348,6 +383,9 @@ public sealed class HuntPanel : DockPanel
             : Loc.T("Gold bruto {0}/h − poções {1} − revives {2} − bolas {3}\nXP do treinador {4}/h · maior golpe do selvagem {5:P0} do seu HP · mortes/h {6:0.##}",
                 Compacto(l.OuroH), Compacto(l.CustoPocoesH), Compacto(l.CustoRevivesH), Compacto(l.CustoBolasH),
                 Compacto(l.XpTreinadorH), l.MaiorGolpePct, l.MortesH);
+        if (l.Prey is { Count: > 0 } prey)
+            borda.ToolTip = string.Join("\n", prey.Select(x => "🎯 " + TextoDoPrey(x.Nome, x.PokeId, x.Bonus, x.Est, x.Valor)))
+                + "\n" + GanhoDoPrey(l) + "\n" + borda.ToolTip;
         // Realce ao passar o mouse (a zebra volta quando ele sai).
         var realce = Cor("Pill");
         borda.MouseEnter += (_, _) => borda.Background = realce;

@@ -191,7 +191,7 @@
 
   // ---- o jogo: fórmulas e catálogo, sempre da versão no ar -----------------------------------
   /** Módulos que o /hunt usa se existirem: um jogo sem eles continua calculando (sem esse detalhe). */
-  const OPCIONAIS = new Set(['diaSazonal', 'ginasios', 'outlandTiers', 'sacrificio', 'desmoralizado']);
+  const OPCIONAIS = new Set(['diaSazonal', 'ginasios', 'outlandTiers', 'sacrificio', 'desmoralizado', 'prey']);
   const MODULOS = {
     analyser: 'hunt-analyser.mjs',
     recompensa: 'shared/recompensa-hunt.mjs',
@@ -212,6 +212,7 @@
     outlandTiers: 'shared/outland-tiers.mjs',
     sacrificio: 'shared/sacrificio.mjs',
     desmoralizado: 'shared/desmoralizado.mjs',
+    prey: 'shared/prey.mjs',
   };
   const json = (caminho) => fetch(`${ORIGEM}/${caminho}`, SEM_CACHE).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
@@ -291,6 +292,16 @@
     return !modulo?.TIPOS_SAZONAIS || modulo.TIPOS_SAZONAIS.includes(tipo) ? tipo : null;
   }
 
+  /**
+   * O prey ativo da conta hoje (as cartelas completas e liberadas), pelas regras do próprio jogo: o dia do prey é o
+   * mesmo do dia sazonal, e a cartela de ontem não vale mais. Cada um: { cartela, pk, bonus, est, valor }.
+   */
+  function preyAtivo(modPrey, modDia) {
+    if (typeof modPrey?.efeitosDoPrey !== 'function' || typeof modDia?.chaveDoDiaSazonal !== 'function') return [];
+    try { return modPrey.efeitosDoPrey(eu?.automation, modDia.chaveDoDiaSazonal(Date.now())) ?? []; }
+    catch (err) { diag(`prey: ${err.message}`); return []; }
+  }
+
   /** O que muda o resultado: se nada disso mudou, não recalcula (exceto a cada minuto). */
   function assinatura(pk) {
     const a = eu?.automation ?? {};
@@ -299,6 +310,7 @@
       a.autoPotion, a.potionIds, a.hpLimiar, a.autoRevive, a.reviveIds, a.autoBallSemParar, a.autoBallAteCapturar, a.ballIds,
       eu?.huntSlug, aoeAlvos, eu?.diaSazonal?.tipo, eu?.outlandTier, eu?.ginasiosPodio ?? eu?.ginasios,
       eu?.loja?.boosts?.loot, pk?.desmoralizado, Math.floor(medVersao / 30),
+      a.prey, a.preyCartela2,
     ]);
   }
 
@@ -322,12 +334,19 @@
     pocoesH: r2(l.pocoesH), mortesH: r2(l.mortesH), risco: l.risco,
     maiorGolpePct: r2(l.maiorGolpePct), danoPorAbatePct: r2(l.danoPorAbatePct), golpe: l.golpePrincipal ?? null,
     outland: !!l.outland, tokensH: r2(l.tokensH), fragmentosH: r2(l.fragmentosH),
+    prey: (l.prey ?? []).map((x) => ({ cartela: x.cartela, pokeId: x.pokeId, nome: x.nome, bonus: x.bonus, est: x.est, valor: x.valor })),
+    semPrey: l.semPrey ? { inviavel: !!l.semPrey.inviavel, xpPokemonH: r0(l.semPrey.xpPokemonH), liquidoH: r0(l.semPrey.liquidoH), killsH: r0(l.semPrey.killsH) } : null,
   });
   /** As melhores liberadas + as 5 bloqueadas mais baratas de destravar (para mostrar o que vem). */
-  const corte = (lista) => [
-    ...lista.filter((l) => l.liberada).slice(0, TOP),
-    ...lista.filter((l) => !l.liberada && !l.inviavel).sort((a, b) => a.nivel - b.nivel).slice(0, 5),
-  ].map(resumo);
+  const corte = (lista) => {
+    const top = lista.filter((l) => l.liberada).slice(0, TOP);
+    // A hunt do prey entra sempre, mesmo fora do top, para dar para comparar com as melhores.
+    const doPrey = lista.filter((l) => l.liberada && l.prey?.length && !top.includes(l));
+    return [
+      ...top, ...doPrey,
+      ...lista.filter((l) => !l.liberada && !l.inviavel).sort((a, b) => a.nivel - b.nivel).slice(0, 5),
+    ].map(resumo);
+  };
 
   /** As liberadas da Outland (todas têm o mesmo nível, então o corte é só por tamanho) + as que o nível ainda não abre. */
   const corteOutland = (lista) => [
@@ -351,6 +370,8 @@
         if (base && Number(c.preco) > 0) itens.set(Number(c.itemId), { ...base, npcPrice: Number(c.preco) });
       }
       const medidas = medidasParaMotor();
+      const prey = preyAtivo(jogo.mod.prey, diaSazonal);
+      marco(`prey:${prey.length}`, `prey ativo: ${prey.length} cartela(s)`);
       const r = window.IdleHuntEngine.analisar(pk, {
         jogo: {
           cooldownGolpeComSpeed: cooldown.cooldownGolpeComSpeed,
@@ -386,6 +407,7 @@
         aoeAlvos: aoeAlvos ?? undefined,
         medidas,
         diaSazonal: tipoDoDia(diaSazonal),
+        prey,
       });
       enviar({
         tipo: 'relatorio',
@@ -413,6 +435,7 @@
           peloNivel: r.outland.peloNivel, proximo: r.outland.proximo,
         },
         porOutland: corteOutland(r.porOutland),
+        prey: r.prey,
       });
     } catch (err) {
       diag(`falha no cálculo: ${err.stack ?? err.message}`.slice(0, 600));

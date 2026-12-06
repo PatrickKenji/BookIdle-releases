@@ -27,6 +27,7 @@
     abatesSimulados: 64,
     maxAtaquesPorAbate: 1000,
     aoeAlvosPadrao: 2, // o jogo não diz quantos selvagens ficam no 11×11: sem medida da conta, este palpite
+    preyMaxExtras: 5, // Spawn do prey: no máximo +5 por onda somando as cartelas (PREY_MAX_EXTRAS)
     danoDesmoralizado: 0.9, // pokémon que passou pelo Leilão dos Banidos (shared/desmoralizado.mjs, v1.498)
     limiarPadrao: 0.3,
     // Raros da Outland por abate na Outland 1, sem bônus (jogo v1.426, 16/11/2026); o welcome manda os valores no ar.
@@ -287,14 +288,43 @@
     };
   }
 
-  function simularHunt(hunt, heroi, ctx) {
+  /**
+   * O que o prey do dia faz contra uma espécie (shared/prey.mjs do jogo, v1.519): Dano = seus pokémon batem +v% nela,
+   * Defensivo = ela bate v% menos, Spawn = +v dela em cada onda (no máximo 5 somando as cartelas). Captura não mexe em XP/ouro.
+   */
+  function preyContra(efeitos, pokeId) {
+    let dano = 1, defesa = 1, extras = 0;
+    const ativos = [];
+    for (const e of efeitos ?? []) {
+      if (Number(e.pk) !== Number(pokeId)) continue;
+      const v = Number(e.valor) || 0;
+      if (e.bonus === 'dano') dano *= 1 + v / 100;
+      else if (e.bonus === 'defesa') defesa *= 1 - v / 100;
+      else if (e.bonus === 'spawn') extras += v;
+      ativos.push(e);
+    }
+    return { dano, defesa: Math.max(0, defesa), extras: Math.min(REGRAS.preyMaxExtras, extras), ativos };
+  }
+
+  function simularHunt(hunt, heroi, ctx, comPrey = true) {
     const { especies, ef, jogo } = ctx;
-    const especiesHunt = (hunt.especies ?? [])
-      .map((e) => ({ esp: especies.get(e.pokeId), pontos: Number(e.pontos) || 0 }))
-      .filter((e) => e.esp && e.pontos > 0);
-    if (!especiesHunt.length) return null;
+    const efeitos = comPrey ? ctx.prey : null;
+    const base = (hunt.especies ?? [])
+      .map((e) => ({ esp: especies.get(e.pokeId), pokeId: Number(e.pokeId), pontos: Number(e.pontos) || 0 }))
+      .filter((e) => e.esp && e.pontos > 0)
+      .map((e) => ({ ...e, prey: preyContra(efeitos, e.pokeId) }));
+    if (!base.length) return null;
     const nivel = hunt.nivel ?? 1;
+    // Uma onda tem até MAX_MOBS selvagens repartidos pelos pontos; o Spawn do prey põe os extras A MAIS na onda.
+    const pontosBase = base.reduce((s, e) => s + e.pontos, 0);
+    const porOndaBase = Math.min(jogo.MAX_MOBS ?? 16, pontosBase);
+    const extras = base.reduce((s, e) => s + e.prey.extras, 0);
+    const especiesHunt = extras > 0
+      ? base.map((e) => ({ ...e, pontos: (e.pontos / pontosBase) * porOndaBase + e.prey.extras }))
+      : base;
     const totalPontos = especiesHunt.reduce((s, e) => s + e.pontos, 0);
+    const porOnda = porOndaBase + extras;
+    const preyAtivo = base.flatMap((e) => e.prey.ativos.map((x) => ({ ...x, pokeId: e.pokeId, nome: e.esp.name ?? null })));
     const multHp = ctx.consts.multHpSelvagem ?? 5;
     const multDano = ctx.consts.multDanoSelvagem ?? 1.8;
     // Dia sazonal: só nas hunts do mapa (que é o que o /hunt analisa); o multiplicador vem do módulo do próprio jogo.
@@ -302,7 +332,7 @@
       ? (atacante, defensor) => Number(jogo.multDanoSazonal(ctx.diaSazonal, atacante, defensor)) || 1
       : null;
 
-    const alvos = especiesHunt.map(({ esp, pontos }) => {
+    const alvos = especiesHunt.map(({ esp, pontos, prey }) => {
       const st = statsSelvagem(esp, nivel);
       const tipos = tiposDe(esp);
       const selvagem = {
@@ -313,8 +343,8 @@
       };
       return {
         esp, peso: pontos / totalPontos, tipos,
-        ataque: opcoesContra(heroi, { tipos, def: st.def, spDef: st.spDef }, ef, ctx.multDanoHeroi, sazonal),
-        defesa: opcoesContra(selvagem, { tipos: heroi.tipos, def: heroi.def, spDef: heroi.spDef }, ef, multDano, sazonal),
+        ataque: opcoesContra(heroi, { tipos, def: st.def, spDef: st.spDef }, ef, (ctx.multDanoHeroi ?? 1) * prey.dano, sazonal),
+        defesa: opcoesContra(selvagem, { tipos: heroi.tipos, def: heroi.def, spDef: heroi.spDef }, ef, multDano * prey.defesa, sazonal),
         lutaS: 0, abates: 0, danoPorGolpe: new Map(),
       };
     });
@@ -322,7 +352,7 @@
     // Nem o golpe mais forte derruba o selvagem mais forte dentro do limite: não vale simular.
     for (const alvo of alvos) {
       const melhor = Math.max(alvo.ataque.investida.d, ...alvo.ataque.golpes.map((g) => g.d));
-      if (!(melhor > 0) || hpSelvagem(alvo.esp, nivel, 32, multHp) / melhor > REGRAS.maxAtaquesPorAbate) return { inviavel: true };
+      if (!(melhor > 0) || hpSelvagem(alvo.esp, nivel, 32, multHp) / melhor > REGRAS.maxAtaquesPorAbate) return { inviavel: true, prey: preyAtivo };
     }
 
     // A luta do herói, abate a abate; as recargas correm de um abate para o outro.
@@ -340,9 +370,9 @@
       const inicio = est.t;
       let feito = 0, ultimo = est.t, ataques = 0;
       while (feito < hp) {
-        if (++ataques > REGRAS.maxAtaquesPorAbate) return { inviavel: true };
+        if (++ataques > REGRAS.maxAtaquesPorAbate) return { inviavel: true, prey: preyAtivo };
         const i = proximoAtaque(alvo.ataque, pronto, est);
-        if (i === null) return { inviavel: true };
+        if (i === null) return { inviavel: true, prey: preyAtivo };
         const op = i >= 0 ? alvo.ataque.golpes[i] : alvo.ataque.investida;
         if (i >= 0) pronto[i] = est.t + op.recargaS;
         else est.proxInv = est.t + op.recargaS;
@@ -381,7 +411,6 @@
     // Ritmo: modelo de ondas do Hunt Analyser do jogo, com a luta simulada somada.
     const lutaMediaS = alvos.reduce((s, a) => s + a.peso * (a.abates ? a.lutaS / a.abates : 0), 0);
     const cicloS = lutaMediaS + heroi.intervaloS + entreAbatesS;
-    const porOnda = Math.min(jogo.MAX_MOBS ?? 16, totalPontos);
     const aoeHunt = ctx.aoeAlvosDe(hunt.slug);
     const alvosPorGolpe = Math.max(1, Math.min(aoeHunt.alvos, porOnda));
     const segPorOnda = porOnda * (cicloS / alvosPorGolpe) + (jogo.MS_ONDA ?? 2600) / 1000;
@@ -430,6 +459,7 @@
       danoPorAbatePct: danoPorAbate / heroi.hpMax,
       maiorGolpePct: maiorGolpe / heroi.hpMax,
       golpePrincipal,
+      prey: preyAtivo,
     };
   }
 
@@ -504,6 +534,10 @@
     for (const h of ctx.hunts ?? []) {
       const r = simularHunt(h, heroi, interno);
       if (!r) continue;
+      // Hunt com o pokémon do prey: a mesma conta sem o prey, para mostrar quanto ele rende aqui.
+      const s = r.prey?.length ? simularHunt(h, heroi, interno, false) : null;
+      const semPrey = s ? (s.inviavel ? { inviavel: true, xpPokemonH: 0, liquidoH: 0, killsH: 0 }
+        : { inviavel: false, xpPokemonH: s.xpPokemonH, liquidoH: s.liquidoH, killsH: s.killsH }) : null;
       linhas.push({
         slug: h.slug, nome: h.nome, nivel: h.nivel ?? 1, regiao: h.regiao ?? h.area ?? null,
         outland: h.area === 'outland',
@@ -511,6 +545,8 @@
         atual: ctx.eu?.huntSlug === h.slug,
         ...(r.inviavel ? vazio : r),
         aoeAlvos: aoeAlvosDe(h.slug).alvos,
+        prey: r.prey ?? [],
+        semPrey,
       });
       const l = linhas[linhas.length - 1];
       // Na Outland cada abate rola os raros: token do boss, os três fragmentos e o osso (todos × degrau × Loot Boost).
@@ -532,6 +568,15 @@
         proximo: proximo ? { tier: proximo.tier, rotulo: proximo.rotulo, mult: proximo.mult, nivel: proximo.nivel } : null,
       },
       porOutland: ordenar('killsH', soOutland),
+      // O prey ativo da conta, cartela a cartela, com as hunts onde o pokémon dele aparece (melhor XP/h primeiro).
+      prey: (ctx.prey ?? []).map((e) => {
+        const onde = ordenar('xpPokemonH', linhas.filter((l) => l.prey.some((x) => x.cartela === e.cartela && Number(x.pk) === Number(e.pk))));
+        return {
+          cartela: e.cartela, pokeId: Number(e.pk), nome: ctx.especies.get(Number(e.pk))?.name ?? null,
+          bonus: e.bonus, est: e.est, valor: e.valor,
+          hunts: onde.map((l) => ({ slug: l.slug, nome: l.nome, liberada: l.liberada })),
+        };
+      }),
       diaSazonal, heroiDoDia: !!diaSazonal && heroi.tipos.includes(diaSazonal),
       pocao: interno.consumo.pocao?.name ?? null,
       linhas,
@@ -541,7 +586,7 @@
   }
 
   return {
-    REGRAS, amplificar, dano, statsSelvagem, hpSelvagem, comDescontoDoIv, montarHeroi, filaDeAbates,
+    REGRAS, preyContra, amplificar, dano, statsSelvagem, hpSelvagem, comDescontoDoIv, montarHeroi, filaDeAbates,
     estoque, bonusDeXp, bikeDaConta, degrauOutland, degrauPeloNivel, proximoDegrau, multLootBoost, TIERS_OUTLAND, analisar,
   };
 });

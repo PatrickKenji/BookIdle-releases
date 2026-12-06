@@ -10,7 +10,26 @@ public record HuntLine(
     double KillsH, double LutaS, double XpPokemonH, double XpTreinadorH, double OuroH, double LiquidoH,
     double CustoPocoesH, double CustoRevivesH, double CustoBolasH, double PocoesH, double MortesH,
     HuntRisk Risco, double MaiorGolpePct, double DanoPorAbatePct, string? Golpe,
-    bool Outland = false, double TokensH = 0, double FragmentosH = 0);
+    bool Outland = false, double TokensH = 0, double FragmentosH = 0,
+    IReadOnlyList<HuntPreyEfeito>? Prey = null, HuntSemPrey? SemPrey = null)
+{
+    /// <summary>O ganho de XP/h do prey nesta hunt (0,25 = +25%); null sem prey aqui ou sem base para comparar.</summary>
+    public double? GanhoXpPrey => SemPrey is { Inviavel: false, XpPokemonH: > 0 } s && !Inviavel ? XpPokemonH / s.XpPokemonH - 1 : null;
+}
+
+/// <summary>
+/// Um bônus do prey contra um pokémon selvagem: <c>dano</c> (+v% de dano nele), <c>defesa</c> (ele bate v% menos),
+/// <c>captura</c> (+v% de chance) ou <c>spawn</c> (+v dele em cada onda). Cartela 0 ou 1; estrelas de 1 a 5.
+/// </summary>
+public record HuntPreyEfeito(int Cartela, int PokeId, string? Nome, string Bonus, int Est, double Valor);
+
+/// <summary>A mesma hunt calculada sem o prey (para mostrar quanto ele rende).</summary>
+public record HuntSemPrey(bool Inviavel, double XpPokemonH, double LiquidoH, double KillsH);
+
+/// <summary>Um prey ativo na conta hoje, com as hunts onde o pokémon dele aparece (melhor XP/h primeiro).</summary>
+public record HuntPrey(int Cartela, int PokeId, string? Nome, string Bonus, int Est, double Valor, IReadOnlyList<HuntPreyHunt> Hunts);
+
+public record HuntPreyHunt(string Slug, string Nome, bool Liberada);
 
 /// <summary>
 /// O degrau de Outland em vigor na conta (o jogo poda o escolhido pelo nível), a chance de cada raro por abate já
@@ -80,7 +99,7 @@ public record HuntReport(
     string? HuntAtual, IReadOnlyList<HuntLine> PorXp, IReadOnlyList<HuntLine> PorOuro,
     string? DiaSazonal = null, bool HeroiDoDia = false,
     int BuffGinasioPct = 0, HuntOutland? Outland = null, IReadOnlyList<HuntLine>? PorOutland = null,
-    HuntCaminhada? Caminhada = null) : HuntMessage
+    HuntCaminhada? Caminhada = null, IReadOnlyList<HuntPrey>? Prey = null) : HuntMessage
 {
     /// <summary>O nome do tipo em português (o jogo manda em inglês: FIRE, WATER…).</summary>
     public static string TipoEmPortugues(string tipo) => tipo switch
@@ -129,7 +148,10 @@ public record HuntReport(
             Obj(d, "caminhada", out var cam)
                 ? new HuntCaminhada(cam.TryGetProperty("medidaMs", out var ms) && ms.ValueKind == JsonValueKind.Number ? ms.GetDouble() : null,
                     (int)Num(cam, "amostras"))
-                : null);
+                : null,
+            Arr(d, "prey").Select(x => new HuntPrey((int)Num(x, "cartela"), (int)Num(x, "pokeId"), Str(x, "nome"), Str(x, "bonus") ?? "",
+                (int)Num(x, "est"), Num(x, "valor"),
+                Arr(x, "hunts").Select(h => new HuntPreyHunt(Str(h, "slug") ?? "", Str(h, "nome") ?? "", Bool(h, "liberada"))).ToList())).ToList());
     }
 
     private static HuntOutland LerOutland(JsonElement o)
@@ -158,6 +180,15 @@ public record HuntReport(
             Num(l, "custoPocoesH"), Num(l, "custoRevivesH"), Num(l, "custoBolasH"), Num(l, "pocoesH"), Num(l, "mortesH"),
             Str(l, "risco") switch { "umHit" => HuntRisk.UmHit, "arriscado" => HuntRisk.Arriscado, _ => HuntRisk.Seguro },
             Num(l, "maiorGolpePct"), Num(l, "danoPorAbatePct"), Str(l, "golpe"),
-            Bool(l, "outland"), Num(l, "tokensH"), Num(l, "fragmentosH"))).ToList();
+            Bool(l, "outland"), Num(l, "tokensH"), Num(l, "fragmentosH"),
+            Arr(l, "prey").Select(x => new HuntPreyEfeito((int)Num(x, "cartela"), (int)Num(x, "pokeId"), Str(x, "nome"), Str(x, "bonus") ?? "",
+                (int)Num(x, "est"), Num(x, "valor"))).ToList(),
+            Obj(l, "semPrey", out var sp) ? new HuntSemPrey(Bool(sp, "inviavel"), Num(sp, "xpPokemonH"), Num(sp, "liquidoH"), Num(sp, "killsH")) : null)).ToList();
     }
+
+    /// <summary>Os objetos de uma lista (vazio quando falta ou não é lista).</summary>
+    private static IEnumerable<JsonElement> Arr(JsonElement o, string nome) =>
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(nome, out var a) && a.ValueKind == JsonValueKind.Array
+            ? a.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object)
+            : [];
 }

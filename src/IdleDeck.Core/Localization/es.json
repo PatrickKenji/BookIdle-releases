@@ -444,5 +444,16 @@
   "Seu nível ({0}) já libera a {1} (×{2}): troque na Outland do jogo para ter ×{3} nos raros.": "Tu nivel ({0}) ya desbloquea {1} (×{2}): cámbiala en la Outland del juego para tener ×{3} en los raros.",
   "Próximo degrau: {0} (×{1}) no nível {2}.": "Siguiente nivel de Outland: {0} (×{1}) en el nivel {2}.",
   "Seu nível já alcança o último degrau da Outland.": "Tu nivel ya alcanza el último nivel de Outland.",
-  "Gold bruto {0}/h − poções {1} − revives {2} − bolas {3}\nmaior golpe do selvagem {4:P0} do seu HP · mortes/h {5:0.##}": "Oro bruto {0}/h − pociones {1} − revives {2} − balls {3}\ngolpe más fuerte del salvaje {4:P0} de tu HP · muertes/h {5:0.##}"
+  "Gold bruto {0}/h − poções {1} − revives {2} − bolas {3}\nmaior golpe do selvagem {4:P0} do seu HP · mortes/h {5:0.##}": "Oro bruto {0}/h − pociones {1} − revives {2} − balls {3}\ngolpe más fuerte del salvaje {4:P0} de tu HP · muertes/h {5:0.##}",
+  "🎯 prey: {0}": "🎯 prey: {0}",
+  "sem prey hoje": "sin prey hoy",
+  "+{0}% de dano nele": "+{0}% de daño contra él",
+  "−{0}% de dano dele": "−{0}% de daño de él",
+  "+{0}% de captura": "+{0}% de captura",
+  "+{0} por onda": "+{0} por oleada",
+  "prey nesta hunt: {0} XP/h ({1} → {2})": "prey en esta hunt: {0} XP/h ({1} → {2})",
+  "prey nesta hunt: sem ele o pokémon não mata aqui": "prey en esta hunt: sin él tu pokémon no mata aquí",
+  "prey nesta hunt (não muda XP nem gold)": "prey en esta hunt (no cambia XP ni gold)",
+  "🎯 {0}": "🎯 {0}",
+  " · em nenhuma hunt": " · en ninguna hunt"
 }

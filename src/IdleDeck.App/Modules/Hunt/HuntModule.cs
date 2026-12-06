@@ -70,7 +70,10 @@ public sealed class HuntModule : IModuleView
         {
             case HuntStatus status: HuntLog.Write(conta, $"status: {status.Texto}"); break;
             case HuntReport r:
-                HuntLog.Write(conta, $"relatório: {r.PorXp.Count} hunts por XP, pokémon {r.Pokemon?.Nome ?? "—"}, jogo {r.VersaoJogo ?? "?"}, dia sazonal {r.DiaSazonal ?? "nenhum"}");
+                HuntLog.Write(conta, $"relatório: {r.PorXp.Count} hunts por XP, pokémon {r.Pokemon?.Nome ?? "—"}, jogo {r.VersaoJogo ?? "?"}, dia sazonal {r.DiaSazonal ?? "nenhum"}, prey {(r.Prey is { Count: > 0 } prey
+                    ? string.Join(" + ", prey.Select(x => $"{x.Nome ?? "#" + x.PokeId} {x.Bonus} {x.Valor} ({x.Est}★) em {x.Hunts.Count} hunt(s)"
+                        + (r.PorXp.FirstOrDefault(l => l.Prey?.Count > 0 && l.Prey.Any(y => y.Cartela == x.Cartela)) is { } l2 ? $" [{l2.Nome}: {(l2.GanhoXpPrey is { } g ? g.ToString("+0%;-0%") : "—")} XP/h, {PosicaoXp(r, l2)}]" : "")))
+                    : "nenhum")}");
                 break;
             default:
                 if (tipo == "diag" && data.TryGetProperty("texto", out var texto) && texto.ValueKind == JsonValueKind.String) HuntLog.Write(conta, texto.GetString() ?? "");
@@ -95,5 +98,14 @@ public sealed class HuntModule : IModuleView
                            ?? throw new InvalidOperationException($"Script {recurso} não embutido.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
+    }
+
+    /// <summary>"3º de 25 por XP (1º: Shedinja 1,2M/h)" — onde a hunt do prey fica entre as liberadas.</summary>
+    private static string PosicaoXp(HuntReport r, HuntLine l)
+    {
+        var lib = r.PorXp.Where(x => x.Liberada && !x.Inviavel).OrderByDescending(x => x.XpPokemonH).ToList();
+        var i = lib.FindIndex(x => x.Slug == l.Slug);
+        var top = lib.FirstOrDefault();
+        return i < 0 ? "fora das liberadas" : $"{i + 1}º de {lib.Count} por XP ({l.XpPokemonH:N0}/h; 1º: {top!.Nome} {top.XpPokemonH:N0}/h)";
     }
 }
